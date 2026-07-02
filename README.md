@@ -47,7 +47,8 @@ generator does execute and `Client.scala` *is* on disk afterwards
 (`target/out/.../client/src_managed/main/example/graphql/Client.scala`), but it is not part of
 the same pass's compilation sources. One-shot environments (CI) therefore always fail.
 
-## Analysis
+<details>
+<summary><b>Analysis</b> (our reading of the plugin + a root-cause hypothesis — click to expand)</summary>
 
 What `ctCalibanClientGenerate` (registered as a `Compile / sourceGenerators` entry) does:
 
@@ -75,6 +76,8 @@ Confirmed facts vs. hypothesis:
   sbt 2's `Unit | ClientJobParams` result type for run-style tasks (surfaced as a compile error
   when we wrapped `runMain` in a cached task in a larger build).
 - Hypothesis (most consistent explanation): the after-snapshot races the worker-executed fork.
+
+</details>
 
 ## Additional failure mode seen in a larger build
 
