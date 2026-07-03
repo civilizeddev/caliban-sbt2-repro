@@ -1,4 +1,5 @@
 ThisBuild / scalaVersion := "3.8.3"
+ThisBuild / resolvers += "Central Snapshots" at "https://central.sonatype.com/repository/maven-snapshots/"
 
 lazy val server = (project in file("server"))
   .enablePlugins(CompileTimeCalibanServerPlugin)

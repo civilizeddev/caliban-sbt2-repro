@@ -2,6 +2,10 @@
 
 Minimal reproducer for `CompileTimeCalibanPlugin` breaking on **cold builds** under sbt 2.
 
+> **Update (2026-07-03):** fixed upstream by [ghostdogpr/caliban#3011](https://github.com/ghostdogpr/caliban/pull/3011)
+> (`runMain` → `fgRunMain`). Verified with `caliban-codegen-sbt 3.1.3+3-454ce30a-SNAPSHOT` —
+> see [Fix verification](#fix-verification). The failure below still reproduces with `3.1.3`.
+
 ## Setup
 
 - sbt 2.0.1 (runner script 2.0.0)
@@ -90,3 +94,31 @@ Error: Could not find or load main class caliban.generator.CalibanClientGenerato
 Step 4 above deletes the server-side generator source after consuming it; when sbt 2's task
 caching then skips the server-side regeneration (its inputs did not change), the next client
 generation forks a main class that no longer exists on the server classpath.
+
+## Fix verification
+
+[ghostdogpr/caliban#3011](https://github.com/ghostdogpr/caliban/pull/3011) (merged as `454ce30a`)
+switches the plugin from `runMain` to `fgRunMain`, restoring synchronous generation under sbt 2.
+This branch pins the snapshot containing the fix:
+
+```scala
+// project/plugins.sbt
+resolvers += "Central Snapshots" at "https://central.sonatype.com/repository/maven-snapshots/"
+addSbtPlugin("com.github.ghostdogpr" % "caliban-codegen-sbt" % "3.1.3+3-454ce30a-SNAPSHOT")
+```
+
+Results (macOS, same environment as above):
+
+```
+sbt client/compile   # 1st run from a clean state: SUCCEEDS — "compiling 2 Scala sources"
+sbt client/compile   # 2nd run: SUCCEEDS
+sbt client/run       # prints GraphQLRequest(query{hello},Map())
+```
+
+- Cold `client/compile` now succeeds on the first run (verified twice from a clean state);
+  the generated `Client.scala` is compiled **in the same pass** ("compiling 2 Scala sources",
+  previously "compiling 1 Scala source" + failure).
+- The generation log changes from `running (fork) caliban.generator.CalibanClientGenerator_0 ...`
+  to `running caliban.generator.CalibanClientGenerator_0 ...`, confirming the plugin now goes
+  through the synchronous foreground-run path.
+- The generated client matches the server schema and works at runtime.
