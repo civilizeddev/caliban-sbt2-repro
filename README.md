@@ -2,9 +2,11 @@
 
 Minimal reproducer for `CompileTimeCalibanPlugin` breaking on **cold builds** under sbt 2.
 
-> **Update (2026-07-03):** fixed upstream by [ghostdogpr/caliban#3011](https://github.com/ghostdogpr/caliban/pull/3011)
-> (`runMain` → `fgRunMain`). Verified with `caliban-codegen-sbt 3.1.3+3-454ce30a-SNAPSHOT` —
-> see [Fix verification](#fix-verification). The failure below still reproduces with `3.1.3`.
+> **Update (2026-07-03):** the cold-first-build failure below is fixed upstream by
+> [ghostdogpr/caliban#3011](https://github.com/ghostdogpr/caliban/pull/3011) (`runMain` → `fgRunMain`),
+> verified with `caliban-codegen-sbt 3.1.3+3-454ce30a-SNAPSHOT` — see [Fix verification](#fix-verification).
+> A second failure mode (generation cache-skipped when outputs are gone) still reproduces with the
+> snapshot — see [Failure mode 2](#failure-mode-2-generation-cache-skipped-when-outputs-are-gone).
 
 ## Setup
 
@@ -122,3 +124,54 @@ sbt client/run       # prints GraphQLRequest(query{hello},Map())
   to `running caliban.generator.CalibanClientGenerator_0 ...`, confirming the plugin now goes
   through the synchronous foreground-run path.
 - The generated client matches the server schema and works at runtime.
+
+## Failure mode 2: generation cache-skipped when outputs are gone
+
+The `fgRunMain` fix covers the cold *first* build. A second failure mode remains with
+`3.1.3+3-454ce30a-SNAPSHOT`, caused by the plugin's `cached(trackedSettings)` wrapper tracking
+inputs only — it never validates that its previously-generated outputs still exist:
+
+```
+sbt client/compile                          # succeeds (plugin cache + sbt 2 ActionCache populated)
+rm -rf target/out/jvm/scala-3.8.3/client    # drop the client module outputs only — caches survive
+sbt client/compile                          # FAILS: generation skipped
+sbt client/compile                          # FAILS: cached failure replayed
+```
+
+First rerun (abridged) — note there is **no** `running caliban.generator...` line between
+"Starting to generate" and "Generation done": the generator is never forked, so `Client.scala` is
+never rewritten:
+
+```
+[info] ctCalibanClient - Starting to generate...
+[info] compiling 1 Scala source to <repo>/target/out/jvm/scala-3.8.3/server/classes ...
+[info] ctCalibanClient - Generation done!
+[info] compiling 1 Scala source to <repo>/target/out/jvm/scala-3.8.3/client/classes ...
+[error] 3 |import example.graphql.Client
+[error]   |       value graphql is not a member of example
+```
+
+Second rerun — sbt 2's ActionCache replays the cached compile failure without re-attempting
+generation at all, so the state never self-heals; only breaking the caches manually recovers:
+
+```
+[error] sbt.util.CachedCompileFailure$$anon$1: Compilation failed
+[error]   at sbt.util.ActionCache$.cache(ActionCache.scala:181)
+```
+
+This is reachable in practice because sbt 2 keeps task caches outside the module output directory
+(module outputs under `target/out/<platform>/scala-*/<module>/`, task caches at the build level),
+so cached-CI and partial-clean scenarios produce exactly this state. On sbt 1 the plugin cache
+lived inside the module's own `target/`, so cache and outputs always died together — the
+input-only cache was safe by accident. The `Could not find or load main class` failure documented
+above is the sibling of this: the same cache-vs-disk divergence, hitting the consumed-then-deleted
+server-side generator instead of the client output.
+
+Possible directions:
+
+- validate outputs before honoring the cache (`Tracked.outputChanged` / `FilesInfo.exists` style),
+  on the server-side generator source as well, so the delete-after-consume path also recovers
+- or make generation a pure inputs→outputs task — fork a stable caliban-tools main with the server
+  classpath and pass the settings as arguments (the synthesized `CalibanClientGenerator_0` is a
+  one-line wrapper anyway), and declare the generated files as task outputs on sbt 2 so cache hits
+  re-materialize them
